@@ -45,18 +45,36 @@ function seedPesanan() {
     buat('KL0002B', 3, [item(2, 1)], 'dikirim', 'Virtual Account'),
     buat('KL0003C', 8, [item(4, 3), item(6, 2)], 'selesai', 'E-Wallet'),
     buat('KL0004D', 1, [item(5, 1)], 'menunggu_pembayaran', null)
+  ].map(o => { if (o.kode === 'KL0002B') o.kirim = { 2: { status: 'dikirim', resi: 'JNE0098765432' } }; return o; });
+}
+function seedUlasan() {
+  const t = d => new Date(Date.now() - d * 864e5).toISOString();
+  return [{ id: 1, produkId: 4, kode: 'KL0003C', pemilik: 'Pembeli Demo', nama: 'Pembeli Demo', bintang: 5, teks: 'Mangkuknya halus dan finishing-nya rapi. Cocok untuk sajian sehari-hari.', tgl: t(6), sembunyi: false, balasan: 'Terima kasih sudah memesan, semoga awet dipakai!' }];
+}
+function seedNotif() {
+  const t = d => new Date(Date.now() - d * 36e5).toISOString();
+  return [
+    { id: 1, untuk: 'a:1', teks: 'Pesanan baru KL0001A siap dikemas.', href: '#/artisan-panel/pesanan', tgl: t(2), baca: false },
+    { id: 2, untuk: 'admin', teks: 'Produk "Tas Rajut Mini" menunggu verifikasi.', href: '#/admin/verifikasi/menunggu', tgl: t(5), baca: false },
+    { id: 3, untuk: 'admin', teks: 'Kayu Manis Studio mendaftar sebagai artisan.', href: '#/admin/artisan', tgl: t(8), baca: false },
+    { id: 4, untuk: 'u:Pembeli Demo', teks: 'Pesanan KL0002B sudah dikirim (resi JNE0098765432). Konfirmasi jika sudah diterima.', href: '#/pesanan', tgl: t(10), baca: false }
   ];
 }
 function seed() {
   return { v: 1, user: null, wishlist: [], cart: [], kategori: clone(KATEGORI_AWAL), artisan: clone(ARTISAN_AWAL),
-           produk: clone(PRODUK_AWAL), pesanan: seedPesanan(), akun: [], log: [] };
+           produk: clone(PRODUK_AWAL), pesanan: seedPesanan(), akun: [], log: [], ulasan: seedUlasan(), notif: seedNotif() };
 }
+const KEY_USER = KEY + '_user';
+const userSesi = () => { try { return JSON.parse(sessionStorage.getItem(KEY_USER)); } catch (e) { return null; } };
 function load() {
-  try { const r = JSON.parse(localStorage.getItem(KEY)); if (r && r.v === 1) { r.akun = r.akun || []; return r; } } catch (e) { /* abaikan */ }
-  return seed();
+  try { const r = JSON.parse(localStorage.getItem(KEY)); if (r && r.v === 1) { r.akun = r.akun || []; r.ulasan = r.ulasan || []; r.notif = r.notif || []; r.user = userSesi(); return r; } } catch (e) { /* abaikan */ }
+  const n = seed(); n.user = userSesi(); return n;
 }
 let S = load();
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { /* penyimpanan penuh/diblokir */ } };
+const save = () => {
+  try { localStorage.setItem(KEY, JSON.stringify({ ...S, user: null })); } catch (e) { /* penyimpanan penuh/diblokir */ }
+  try { S.user ? sessionStorage.setItem(KEY_USER, JSON.stringify(S.user)) : sessionStorage.removeItem(KEY_USER); } catch (e) { /* abaikan */ }
+};
 function catat(aksi) { S.log.unshift({ aksi, tgl: new Date().toISOString(), oleh: S.user ? S.user.nama : 'sistem' }); S.log = S.log.slice(0, 30); }
 
 /* ---------- Helper data ---------- */
@@ -71,6 +89,41 @@ function cartItems() {
 }
 function pesananSah(dari, sampai) {
   return S.pesanan.filter(o => SAH.includes(o.status) && (!dari || hari(o.tgl) >= dari) && (!sampai || hari(o.tgl) <= sampai));
+}
+/* ---------- Keterhubungan antar peran (pembeli - artisan - admin) ---------- */
+const artOfItem = i => (getProduk(i.id) || {}).artisanId;
+const artisanOrder = o => [...new Set(o.items.map(artOfItem).filter(Boolean))];
+const kirimSt = (o, a) => (o.kirim && o.kirim[a]) || { status: ['dikemas', 'dikirim', 'selesai'].includes(o.status) ? o.status : 'dibayar', resi: '' };
+function hitungStatus(o) {                                              // status pesanan = gabungan status kirim tiap artisan
+  if (!['dibayar', 'dikemas', 'dikirim'].includes(o.status)) return;
+  const st = artisanOrder(o).map(a => kirimSt(o, a).status);
+  o.status = st.length && st.every(x => x === 'dikirim' || x === 'selesai') ? 'dikirim' : st.some(x => x !== 'dibayar') ? 'dikemas' : 'dibayar';
+}
+function infoKirim(o) {
+  if (!SAH.includes(o.status)) return '';
+  return artisanOrder(o).map(x => { const k = kirimSt(o, x), a = getArtisan(x); return `<div>${esc(a ? a.nama : '-')}: ${badge(k.status)}${k.resi ? ` <small class="text-secondary">resi ${esc(k.resi)}</small>` : ''}</div>`; }).join('');
+}
+function statArtisan(id) {
+  let unit = 0, omzet = 0;
+  pesananSah().forEach(o => o.items.forEach(i => { if (artOfItem(i) === id) { unit += i.qty; omzet += i.qty * i.harga; } }));
+  return { unit, omzet };
+}
+const notif = (untuk, teks, href = '') => { S.notif.unshift({ id: nextId(S.notif), untuk, teks, href, tgl: new Date().toISOString(), baca: false }); S.notif = S.notif.slice(0, 120); };
+const kunciSaya = () => !S.user ? '' : S.user.role === 'admin' ? 'admin' : S.user.role === 'artisan' ? 'a:' + aid() : 'u:' + S.user.nama;
+const notifSaya = () => S.notif.filter(n => n.untuk === kunciSaya());
+const jmlNotif = () => notifSaya().filter(n => !n.baca).length;
+const ulasanProduk = id => S.ulasan.filter(u => u.produkId === id && !u.sembunyi);
+const bintang = n => '★'.repeat(n) + '☆'.repeat(5 - n);
+const rata = l => l.length ? l.reduce((a, u) => a + u.bintang, 0) / l.length : 0;
+const ratingMini = id => { const l = ulasanProduk(id); return l.length ? `<div class="small"><span class="bintang">★</span> ${rata(l).toFixed(1)} <span class="text-secondary">(${l.length})</span></div>` : ''; };
+const ratingArtisan = id => { const l = S.ulasan.filter(u => !u.sembunyi && (getProduk(u.produkId) || {}).artisanId === id); return l.length ? ` · <span class="bintang">★</span> ${rata(l).toFixed(1)} (${l.length} ulasan)` : ''; };
+function ulasanBlok(p) {
+  const l = ulasanProduk(p.id).sort((a, b) => b.tgl.localeCompare(a.tgl));
+  return `<section class="mt-4"><h2 class="h4">Ulasan pembeli ${l.length ? `<small class="text-secondary fs-6">· <span class="bintang">★</span> ${rata(l).toFixed(1)} dari ${l.length} ulasan</small>` : ''}</h2>
+  ${l.length ? l.map(u => `<div class="card card-flat p-3 mb-2"><div class="d-flex justify-content-between"><b class="small">${esc(u.nama)}</b><small class="text-secondary">${tglIndo(u.tgl)}</small></div>
+    <div class="bintang" aria-label="${u.bintang} dari 5">${bintang(u.bintang)}</div><p class="mb-1">${esc(u.teks)}</p>
+    ${u.balasan ? `<div class="note-balas small"><b>Balasan artisan:</b> ${esc(u.balasan)}</div>` : ''}</div>`).join('')
+    : '<div class="alert alert-light border">Belum ada ulasan. Pembeli bisa menulis ulasan setelah pesanan selesai.</div>'}</section>`;
 }
 const linkProduk = (p, teks) => p && tampil(p) ? `<a href="#/produk/${p.id}">${esc(teks ?? p.nama)}</a>` : esc(teks ?? (p ? p.nama : '-'));
 const linkArtisan = a => a && a.status === 'aktif' ? `<a href="#/artisan/${a.id}">${esc(a.nama)}</a>` : esc(a ? a.nama : '-');
@@ -122,6 +175,8 @@ function renderNav() {
         <li><button class="dropdown-item" data-act="logout">Keluar</button></li></ul></li>`;
   } else html += `<li class="nav-item ms-lg-2"><a class="btn btn-primary btn-sm" href="#/login">Masuk</a></li>`;
   $('#navList').innerHTML = html;
+  const nb = $('#navBell'), n = u ? jmlNotif() : 0;
+  if (nb) nb.innerHTML = u ? `<a class="btn btn-sm position-relative" href="#/notifikasi" aria-label="Notifikasi${n ? ', ' + n + ' belum dibaca' : ''}"><i class="bi bi-bell fs-5"></i>${n ? `<span class="badge rounded-pill text-bg-danger position-absolute top-0 start-100 translate-middle">${n}</span>` : ''}</a>` : '';
 }
 function renderBottomNav() {
   const u = S.user, seg = segmen();
@@ -187,6 +242,7 @@ function kartu(p) {
       <div class="small text-secondary">${linkKat(k)}</div>
       <h3 class="h6 my-1"><a href="#/produk/${p.id}">${esc(p.nama)}</a></h3>
       <div class="small">oleh ${linkArtisan(a)}</div>
+      ${ratingMini(p.id)}
       <div class="harga mt-2">${rp(p.harga)}</div>
       <small class="text-secondary mb-2">${p.stok > 0 ? 'Sisa stok: ' + p.stok : 'Stok habis'}</small>
       <div class="d-flex gap-2 mt-auto">
@@ -263,7 +319,7 @@ function vProduk(id) {
     <div class="col-md-6">
       <div class="small mb-1">${linkKat(k)}</div>
       <h1 class="h2">${esc(p.nama)}</h1>
-      <div class="harga fs-3 mb-2">${rp(p.harga)}</div>
+      <div class="harga fs-3">${rp(p.harga)}</div><div class="mb-2">${ratingMini(p.id)}</div>
       <p>${esc(p.deskripsi)}</p>
       <dl class="row small mb-3"><dt class="col-4">Bahan</dt><dd class="col-8">${esc(p.bahan || '-')}</dd><dt class="col-4">Ukuran</dt><dd class="col-8">${esc(p.ukuran || '-')}</dd>
         <dt class="col-4">Stok</dt><dd class="col-8">${p.stok > 0 ? p.stok + ' tersedia' : 'Habis'}</dd><dt class="col-4">Terjual</dt><dd class="col-8">${p.terjual}</dd>
@@ -277,6 +333,7 @@ function vProduk(id) {
   <div class="card card-flat mt-4 p-3 p-md-4"><div class="d-flex gap-3 align-items-start">${avatar(a)}<div>
     <h2 class="h5 mb-1">Tentang artisan: <a href="#/artisan/${a.id}">${esc(a.nama)}</a></h2>
     <p class="mb-1">${esc(a.bio)}</p><small class="text-secondary">${esc(a.keahlian)} · ${esc(a.kota)}</small></div></div></div>
+  ${ulasanBlok(p)}
   ${lain.length ? `<h2 class="h4 mt-4">Karya lain dari ${esc(a.nama)}</h2><div class="${GRID}">${lain.map(kartu).join('')}</div>` : ''}
   ${sekat.length ? `<h2 class="h4 mt-4">Lainnya di ${esc(k ? k.nama : 'kategori ini')}</h2><div class="${GRID}">${sekat.map(kartu).join('')}</div>` : ''}`;
 }
@@ -301,7 +358,7 @@ function vArtisan(id) {
   return `${crumb([['Beranda', '#/'], ['Artisan', '#/artisan'], [a.nama]])}
     <section class="hero rounded-4 p-4 p-md-5 mb-4"><div class="d-flex gap-3 align-items-start">${avatar(a)}<div>
       <h1 class="h2 mb-1">${esc(a.nama)}</h1><p class="mb-2">${esc(a.bio)}</p>
-      <small class="text-secondary">${esc(a.keahlian)} · ${esc(a.kota)} · ${list.length} karya</small>
+      <small class="text-secondary">${esc(a.keahlian)} · ${esc(a.kota)} · ${list.length} karya${ratingArtisan(a.id)}</small>
       ${kats.length ? `<div class="mt-2 d-flex gap-2 flex-wrap">${kats.map(k => `<a class="chip" href="#/kategori/${k.id}">${esc(k.nama)}</a>`).join('')}</div>` : ''}</div></div></section>
     <h2 class="h4">Daftar karya</h2><div class="${GRID}">${isiGrid(list, 'Belum ada karya yang tampil.')}</div>`;
 }
@@ -380,21 +437,42 @@ function vBayar(kode) {
   </div><a class="d-inline-block mt-3" href="#/pesanan">Lihat semua pesanan</a></div>`;
 }
 
+function formUlasan(o, i) {
+  const idc = `ul-${o.kode}-${i.id}`;
+  return `<div class="mt-1 ms-5 ps-2"><button class="btn btn-outline-secondary btn-sm" type="button" data-bs-toggle="collapse" data-bs-target="#${idc}">Beri ulasan</button>
+    <form id="${idc}" class="collapse mt-2" data-form="ulasan" data-kode="${esc(o.kode)}" data-pid="${i.id}"><div class="row g-2">
+      <div class="col-sm-3"><select name="bintang" class="form-select form-select-sm" aria-label="Bintang">${[5, 4, 3, 2, 1].map(n => `<option value="${n}">${'★'.repeat(n)} (${n})</option>`).join('')}</select></div>
+      <div class="col-sm-7"><input name="teks" class="form-control form-control-sm" placeholder="Ceritakan pengalamanmu" aria-label="Ulasan" required></div>
+      <div class="col-sm-2"><button class="btn btn-primary btn-sm w-100">Kirim</button></div></div></form></div>`;
+}
 function vPesanan() {
   if (!S.user) { flashLogin = 'Masuk untuk melihat pesanan kamu.'; nextHash = '#/pesanan'; return redirect('#/login'); }
   const list = S.pesanan.filter(o => o.pemilik === S.user.nama).sort((a, b) => b.tgl.localeCompare(a.tgl));
   return `${crumb([['Beranda', '#/'], ['Pesanan']])}<h2 class="mb-3">Pesanan saya</h2>` + (list.length ? list.map(o => `
     <div class="card card-flat p-3 mb-3">
       <div class="d-flex justify-content-between align-items-start gap-2"><div><b>${esc(o.kode)}</b><div class="small text-secondary">${tglIndo(o.tgl)}</div></div>${badge(o.status)}</div>
-      <ul class="list-unstyled my-3">${o.items.map(i => { const p = getProduk(i.id); return `<li class="d-flex gap-2 align-items-center mb-2">
-        ${p ? `<a href="${tampil(p) ? '#/produk/' + p.id : '#/'}" style="width:44px;flex:none">${thumb(p, 'ratio-1x1', 'bulat')}</a>` : ''}
-        <div class="flex-grow-1 small">${linkProduk(p, i.nama)} <span class="text-secondary">× ${i.qty}</span></div><span class="small">${rp(i.harga * i.qty)}</span></li>`; }).join('')}</ul>
+      <ul class="list-unstyled my-3">${o.items.map(i => { const p = getProduk(i.id), ul = S.ulasan.find(u => u.kode === o.kode && u.produkId === i.id); return `<li class="mb-3">
+        <div class="d-flex gap-2 align-items-center">${p ? `<a href="${tampil(p) ? '#/produk/' + p.id : '#/'}" style="width:44px;flex:none">${thumb(p, 'ratio-1x1', 'bulat')}</a>` : ''}
+        <div class="flex-grow-1 small">${linkProduk(p, i.nama)} <span class="text-secondary">× ${i.qty}</span></div><span class="small">${rp(i.harga * i.qty)}</span></div>
+        ${o.status === 'selesai' ? (ul ? `<div class="small mt-1 ms-5 ps-2"><span class="bintang">${bintang(ul.bintang)}</span> ${esc(ul.teks)} ${ul.sembunyi ? '<span class="badge text-bg-secondary">disembunyikan admin</span>' : ''}${ul.balasan ? `<div class="note-balas mt-1"><b>Balasan artisan:</b> ${esc(ul.balasan)}</div>` : ''}</div>` : formUlasan(o, i)) : ''}</li>`; }).join('')}</ul>
       <div class="small">Ongkir (${esc(o.kurir)}): ${rp(o.ongkir)} · <b>Total: ${rp(o.total)}</b></div>
       <div class="small text-secondary">Pembayaran: ${esc(o.metode || '-')}</div>
+      ${SAH.includes(o.status) ? `<div class="small mt-2"><b>Pengiriman</b>${infoKirim(o)}</div>` : ''}
       <div class="d-flex gap-2 flex-wrap mt-3">
         ${o.status === 'menunggu_pembayaran' ? `<a class="btn btn-primary btn-sm" href="#/bayar/${esc(o.kode)}">Bayar sekarang</a>` : ''}
+        ${o.status === 'dikirim' ? `<button class="btn btn-primary btn-sm" data-act="terima" data-kode="${esc(o.kode)}"><i class="bi bi-box-seam"></i> Pesanan diterima</button>` : ''}
         <button class="btn btn-outline-primary btn-sm" data-act="beliLagi" data-kode="${esc(o.kode)}"><i class="bi bi-arrow-repeat"></i> Beli lagi</button></div>
     </div>`).join('') : kosong('receipt', 'Belum ada pesanan', 'Pesanan yang kamu buat akan muncul di sini.', '<a class="btn btn-primary" href="#/">Mulai belanja</a>'));
+}
+function vNotif() {
+  if (!S.user) { flashLogin = 'Masuk untuk melihat notifikasi.'; nextHash = '#/notifikasi'; return redirect('#/login'); }
+  const l = notifSaya();
+  const html = `<div class="d-flex justify-content-between align-items-center mb-3"><h2 class="mb-0">Notifikasi</h2>${l.length ? '<button class="btn btn-outline-secondary btn-sm" data-act="notifHapus">Hapus semua</button>' : ''}</div>`
+    + (l.length ? `<div class="list-group">${l.map(n => `<a class="list-group-item list-group-item-action d-flex gap-3 ${n.baca ? '' : 'bg-light fw-semibold'}" href="${esc(n.href || '#/notifikasi')}"><i class="bi bi-bell${n.baca ? '' : '-fill'} text-secondary"></i>
+        <div class="flex-grow-1">${esc(n.teks)}<div class="small text-secondary fw-normal">${tglIndo(n.tgl)}</div></div></a>`).join('')}</div>`
+      : kosong('bell', 'Belum ada notifikasi', 'Kabar tentang pesanan, produk, dan ulasan akan muncul di sini.'));
+  l.forEach(n => { n.baca = true; }); save();
+  return html;
 }
 
 let flashLogin = '';
@@ -426,22 +504,54 @@ function vArtisanPanel(sub, id) {
   const a = getArtisan(aid());
   if (sub === 'profil') return vArtisanProfil(a);
   if (sub === 'form') return vProdukForm(a, +id);
-  const mine = S.produk.filter(p => p.artisanId === a.id);
-  let unit = 0, omzet = 0;
-  pesananSah().forEach(o => o.items.forEach(i => { const p = getProduk(i.id); if (p && p.artisanId === a.id) { unit += i.qty; omzet += i.qty * i.harga; } }));
+  const tab = sub === 'pesanan' || sub === 'ulasan' ? sub : '';
+  const proses = pesananSah().filter(o => o.status !== 'selesai' && artisanOrder(o).includes(a.id) && kirimSt(o, a.id).status === 'dibayar').length;
+  const belumBalas = S.ulasan.filter(u => (getProduk(u.produkId) || {}).artisanId === a.id && !u.balasan).length;
   return `
   <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3"><h2 class="mb-0">${esc(a.nama)} ${badge(a.status)}</h2>
     <div class="d-flex gap-2 flex-wrap">${a.status === 'aktif' ? `<a class="btn btn-outline-secondary btn-sm" href="#/artisan/${a.id}">Lihat toko saya</a>` : ''}
     <a class="btn btn-outline-primary btn-sm" href="#/artisan-panel/profil">Edit profil</a>
     ${a.status === 'aktif' ? '<a class="btn btn-primary btn-sm" href="#/artisan-panel/form"><i class="bi bi-plus-lg"></i> Ajukan produk</a>' : ''}</div></div>
   ${a.status !== 'aktif' ? `<div class="alert alert-warning">Akun berstatus <b>${esc(a.status)}</b>. Produk baru dapat diajukan setelah admin mengaktifkan akun.</div>` : ''}
-  <div class="row row-cols-1 row-cols-sm-3 g-3 mb-4">
+  <ul class="nav nav-pills mb-3 flex-nowrap overflow-auto">${[['', 'Ringkasan', 0], ['pesanan', 'Pesanan masuk', proses], ['ulasan', 'Ulasan', belumBalas]].map(([k, l, n]) =>
+    `<li class="nav-item"><a class="nav-link text-nowrap py-1 ${k === tab ? 'active' : ''}" href="#/artisan-panel${k ? '/' + k : ''}">${l}${n ? ` <span class="badge text-bg-warning">${n}</span>` : ''}</a></li>`).join('')}</ul>
+  ${tab === 'pesanan' ? apPesanan(a) : tab === 'ulasan' ? apUlasan(a) : apRingkasan(a)}`;
+}
+function apRingkasan(a) {
+  const mine = S.produk.filter(p => p.artisanId === a.id), st = statArtisan(a.id);
+  const ul = S.ulasan.filter(u => !u.sembunyi && (getProduk(u.produkId) || {}).artisanId === a.id);
+  return `<div class="row row-cols-2 row-cols-lg-4 g-3 mb-4">
     <div class="col"><div class="card stat p-3"><small class="text-secondary">Produk</small><b>${mine.length}</b></div></div>
-    <div class="col"><div class="card stat p-3"><small class="text-secondary">Unit terjual</small><b>${unit}</b></div></div>
-    <div class="col"><div class="card stat p-3"><small class="text-secondary">Omzet</small><b>${rp(omzet)}</b></div></div></div>
+    <div class="col"><div class="card stat p-3"><small class="text-secondary">Unit terjual</small><b>${st.unit}</b></div></div>
+    <div class="col"><div class="card stat p-3"><small class="text-secondary">Omzet</small><b>${rp(st.omzet)}</b></div></div>
+    <div class="col"><a class="card stat p-3" href="#/artisan-panel/ulasan"><small class="text-secondary">Rating</small><b>${ul.length ? '<span class="bintang">★</span> ' + rata(ul).toFixed(1) : '-'}</b></a></div></div>
   ${tabel(['Produk', 'Harga', 'Stok', 'Verifikasi', ''], mine.map(p => `<tr><td><div class="d-flex gap-2 align-items-center"><div style="width:44px;flex:none">${thumb(p, 'ratio-1x1', 'bulat')}</div><div>${linkProduk(p)}${p.catatan ? `<br><small style="color:var(--bad)">Catatan admin: ${esc(p.catatan)}</small>` : ''}</div></div></td>
       <td>${rp(p.harga)}</td><td>${p.stok}</td><td>${badge(p.status)}</td>
       <td class="text-end"><a class="btn btn-outline-primary btn-sm" href="#/artisan-panel/form/${p.id}">Ubah</a></td></tr>`).join('') || '<tr><td colspan="5" class="text-secondary">Belum ada produk.</td></tr>')}`;
+}
+function apPesanan(a) {
+  const list = pesananSah().filter(o => artisanOrder(o).includes(a.id)).sort((x, y) => y.tgl.localeCompare(x.tgl));
+  if (!list.length) return kosong('inbox', 'Belum ada pesanan masuk', 'Pesanan yang sudah dibayar pembeli akan muncul di sini.');
+  return list.map(o => {
+    const k = kirimSt(o, a.id), mine = o.items.filter(i => artOfItem(i) === a.id), sub = mine.reduce((t, i) => t + i.harga * i.qty, 0), selesai = o.status === 'selesai';
+    return `<div class="card card-flat p-3 mb-3"><div class="d-flex justify-content-between gap-2"><div><b>${esc(o.kode)}</b><div class="small text-secondary">${tglIndo(o.tgl)}</div></div>${badge(selesai ? 'selesai' : k.status)}</div>
+      <div class="small mt-2"><b>Penerima:</b> ${esc(o.nama)} · ${esc(o.telepon)}<br>${esc(o.alamat)}<br>Kurir: ${esc(o.kurir)}</div>
+      <ul class="list-unstyled my-2 small">${mine.map(i => `<li>${linkProduk(getProduk(i.id), i.nama)} × ${i.qty} — ${rp(i.harga * i.qty)}</li>`).join('')}</ul>
+      <div class="small mb-2">Subtotal tokomu: <b>${rp(sub)}</b>${k.resi ? ` · Resi: ${esc(k.resi)}` : ''}</div>
+      ${selesai ? '<div class="small text-secondary">Pesanan sudah diterima pembeli.</div>' : `<div class="row g-2">
+        <div class="col-sm-4"><select id="ks-${esc(o.kode)}" class="form-select form-select-sm" aria-label="Status pengiriman">${['dikemas', 'dikirim'].map(x => `<option ${x === k.status ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+        <div class="col-sm-5"><input id="kr-${esc(o.kode)}" class="form-control form-control-sm" placeholder="Nomor resi" aria-label="Nomor resi" value="${esc(k.resi)}"></div>
+        <div class="col-sm-3"><button class="btn btn-primary btn-sm w-100" data-act="kirim" data-kode="${esc(o.kode)}">Simpan</button></div></div>`}</div>`;
+  }).join('');
+}
+function apUlasan(a) {
+  const l = S.ulasan.filter(u => (getProduk(u.produkId) || {}).artisanId === a.id).sort((x, y) => y.tgl.localeCompare(x.tgl));
+  if (!l.length) return kosong('chat-square-text', 'Belum ada ulasan', 'Ulasan pembeli untuk produkmu akan muncul di sini.');
+  return l.map(u => `<div class="card card-flat p-3 mb-3"><div class="d-flex justify-content-between gap-2"><div>${linkProduk(getProduk(u.produkId))}<div class="small text-secondary">oleh ${esc(u.nama)} · ${tglIndo(u.tgl)}</div></div>
+    <div class="text-end"><span class="bintang">${bintang(u.bintang)}</span>${u.sembunyi ? '<br><span class="badge text-bg-secondary">disembunyikan admin</span>' : ''}</div></div>
+    <p class="my-2">${esc(u.teks)}</p>
+    <form class="row g-2" data-form="balas" data-id="${u.id}"><div class="col-sm-9"><input name="balasan" class="form-control form-control-sm" placeholder="Tulis balasan untuk pembeli" aria-label="Balasan" value="${esc(u.balasan)}"></div>
+      <div class="col-sm-3"><button class="btn btn-outline-primary btn-sm w-100">${u.balasan ? 'Ubah balasan' : 'Kirim balasan'}</button></div></form></div>`).join('');
 }
 function vArtisanProfil(a) {
   return `<div class="mx-auto" style="max-width:620px">${crumb([['Dashboard', '#/artisan-panel'], ['Profil']])}<h2>Profil pembuat</h2>
@@ -482,14 +592,14 @@ function updatePratinjau() {
 }
 
 /* ---------- Tampilan: Admin ---------- */
-const TAB_ADMIN = [['dashboard', 'Dashboard', 'speedometer2'], ['artisan', 'Manajemen Artisan', 'people'], ['verifikasi', 'Verifikasi Produk', 'patch-check'], ['kategori', 'Kategori', 'tags'], ['pesanan', 'Pesanan & Pembayaran', 'receipt'], ['laporan', 'Laporan Penjualan', 'graph-up']];
+const TAB_ADMIN = [['dashboard', 'Dashboard', 'speedometer2'], ['artisan', 'Manajemen Artisan', 'people'], ['verifikasi', 'Verifikasi Produk', 'patch-check'], ['kategori', 'Kategori', 'tags'], ['pesanan', 'Pesanan & Pembayaran', 'receipt'], ['ulasan', 'Moderasi Ulasan', 'chat-square-text'], ['laporan', 'Laporan Penjualan', 'graph-up']];
 const R = { dari: null, sampai: null };    // rentang laporan
 
 function vAdmin(tab = 'dashboard', arg) {
   if (!S.user || S.user.role !== 'admin') return denied();
   const tabs = `<nav class="nav nav-pills admin-side flex-lg-column flex-nowrap overflow-auto pb-2 pb-lg-0 admin-wrap" aria-label="Menu admin">${TAB_ADMIN.map(([k, l, i]) =>
     `<a href="#/admin/${k}" class="nav-link text-nowrap ${k === tab ? 'active' : ''}"><i class="bi bi-${i} me-1"></i>${l}</a>`).join('')}</nav>`;
-  const body = { dashboard: aDashboard, artisan: aArtisan, verifikasi: aVerifikasi, kategori: aKategori, pesanan: aPesanan, laporan: aLaporan }[tab];
+  const body = { dashboard: aDashboard, artisan: aArtisan, verifikasi: aVerifikasi, kategori: aKategori, pesanan: aPesanan, ulasan: aUlasan, laporan: aLaporan }[tab];
   const judul = (TAB_ADMIN.find(t => t[0] === tab) || [])[1] || 'Admin';
   return `<div class="row g-4"><div class="col-lg-3 col-xl-2">${tabs}</div><div class="col-lg-9 col-xl-10 min-w-0">
     <h2 class="h3 mb-3">${esc(judul)}</h2>${body ? body(arg) : '<div class="alert alert-light border">Halaman tidak ada.</div>'}</div></div>`;
@@ -511,8 +621,8 @@ function aDashboard() {
     </ul></div></div></div>`;
 }
 function aArtisan() {
-  return tabel(['Toko', 'Kota', 'Produk', 'Status', 'Aksi'], S.artisan.map(a => `<tr><td>${linkArtisan(a)}<br><small class="text-secondary">${esc(a.keahlian)}</small></td><td>${esc(a.kota)}</td>
-    <td>${S.produk.filter(p => p.artisanId === a.id).length}</td><td>${badge(a.status)}</td>
+  return tabel(['Toko', 'Kota', 'Produk', 'Omzet', 'Status', 'Aksi'], S.artisan.map(a => `<tr><td>${linkArtisan(a)}<br><small class="text-secondary">${esc(a.keahlian)}</small></td><td>${esc(a.kota)}</td>
+    <td>${S.produk.filter(p => p.artisanId === a.id).length}</td><td>${rp(statArtisan(a.id).omzet)}</td><td>${badge(a.status)}</td>
     <td><div class="d-flex gap-2 flex-wrap">${a.status !== 'aktif' ? `<button class="btn btn-primary btn-sm" data-act="artisanStatus" data-id="${a.id}" data-status="aktif">Aktifkan</button>` : ''}
     ${a.status !== 'nonaktif' ? `<button class="btn btn-outline-secondary btn-sm" data-act="artisanStatus" data-id="${a.id}" data-status="nonaktif">Nonaktifkan</button>` : ''}</div></td></tr>`).join(''));
 }
@@ -538,10 +648,18 @@ function aKategori() {
 function aPesanan() {
   const boleh = ['dikemas', 'dikirim', 'selesai', 'dibatalkan'];
   const list = [...S.pesanan].sort((a, b) => b.tgl.localeCompare(a.tgl));
-  return tabel(['Kode', 'Pembeli', 'Barang', 'Total', 'Pembayaran', 'Status', 'Ubah status'], list.map(o => `<tr><td>${esc(o.kode)}<br><small class="text-secondary">${tglIndo(o.tgl)}</small></td><td>${esc(o.nama)}</td>
-    <td class="small">${o.items.map(i => `${linkProduk(getProduk(i.id), i.nama)} ×${i.qty}`).join('<br>')}</td><td>${rp(o.total)}</td><td>${esc(o.metode || '-')}</td><td>${badge(o.status)}</td>
+  return tabel(['Kode', 'Pembeli', 'Barang', 'Pengiriman', 'Total', 'Pembayaran', 'Status', 'Ubah status'], list.map(o => `<tr><td>${esc(o.kode)}<br><small class="text-secondary">${tglIndo(o.tgl)}</small></td><td>${esc(o.nama)}</td>
+    <td class="small">${o.items.map(i => `${linkProduk(getProduk(i.id), i.nama)} ×${i.qty}`).join('<br>')}</td><td class="small">${infoKirim(o) || '-'}</td><td>${rp(o.total)}</td><td>${esc(o.metode || '-')}</td><td>${badge(o.status)}</td>
     <td>${['dibayar', 'dikemas', 'dikirim'].includes(o.status) ? `<div class="d-flex gap-2"><select id="st-${esc(o.kode)}" class="form-select form-select-sm" style="min-width:120px" aria-label="Status ${esc(o.kode)}">${boleh.map(b => `<option>${b}</option>`).join('')}</select>
       <button class="btn btn-outline-primary btn-sm" data-act="pesananStatus" data-kode="${esc(o.kode)}">OK</button></div>` : ''}</td></tr>`).join(''));
+}
+function aUlasan() {
+  const l = [...S.ulasan].sort((x, y) => y.tgl.localeCompare(x.tgl));
+  return tabel(['Produk', 'Pembeli', 'Ulasan', 'Status', 'Aksi'], l.map(u => { const p = getProduk(u.produkId); return `<tr><td>${linkProduk(p)}<br><small class="text-secondary">${esc((getArtisan((p || {}).artisanId) || {}).nama || '')}</small></td>
+    <td>${esc(u.nama)}<br><small class="text-secondary">${tglIndo(u.tgl)}</small></td>
+    <td style="min-width:220px"><span class="bintang">${bintang(u.bintang)}</span><br>${esc(u.teks)}${u.balasan ? `<br><small class="text-secondary">Balasan artisan: ${esc(u.balasan)}</small>` : ''}</td>
+    <td><span class="badge rounded-pill text-bg-${u.sembunyi ? 'secondary' : 'success'}">${u.sembunyi ? 'disembunyikan' : 'tampil'}</span></td>
+    <td><button class="btn btn-outline-secondary btn-sm" data-act="ulasanToggle" data-id="${u.id}">${u.sembunyi ? 'Tampilkan' : 'Sembunyikan'}</button></td></tr>`; }).join('') || '<tr><td colspan="5" class="text-secondary">Belum ada ulasan.</td></tr>');
 }
 function aLaporan() {
   const now = new Date(), awal = hari(new Date(now.getTime() - 29 * 864e5).toISOString());
@@ -572,14 +690,14 @@ function aLaporan() {
 const denied = () => kosong('lock', 'Akses ditolak', 'Halaman ini hanya untuk peran tertentu. Masuk dengan akun yang sesuai.', '<a class="btn btn-primary" href="#/login">Masuk</a><a class="btn btn-outline-primary" href="#/">Ke beranda</a>');
 function redirect(h) { setTimeout(() => { location.hash = h; }, 0); return ''; }
 const JUDUL = { '': 'Beranda', produk: 'Detail produk', artisan: 'Artisan', wishlist: 'Wishlist', kategori: 'Kategori', bantuan: 'Bantuan', daftar: 'Daftar', keranjang: 'Keranjang',
-  checkout: 'Checkout', bayar: 'Pembayaran', pesanan: 'Pesanan', login: 'Masuk', 'artisan-panel': 'Dashboard Artisan', admin: 'Admin Panel' };
+  checkout: 'Checkout', bayar: 'Pembayaran', pesanan: 'Pesanan', login: 'Masuk', notifikasi: 'Notifikasi', 'artisan-panel': 'Dashboard Artisan', admin: 'Admin Panel' };
 
 function route() {
   const [name = '', a, b] = location.hash.replace(/^#\/?/, '').split('/');
   const app = $('#app');
   const views = {
     '': () => vBeranda(), produk: () => vProduk(a), artisan: () => vArtisan(a), wishlist: vWishlist, kategori: () => vKategori(a), bantuan: vBantuan, daftar: vDaftar, keranjang: vKeranjang,
-    checkout: vCheckout, bayar: () => vBayar(a), pesanan: vPesanan, login: vLogin,
+    checkout: vCheckout, bayar: () => vBayar(a), pesanan: vPesanan, login: vLogin, notifikasi: vNotif,
     'artisan-panel': () => vArtisanPanel(a, b), admin: () => vAdmin(a, b)
   };
   app.innerHTML = (views[name] || (() => kosong('compass', 'Halaman tidak ditemukan', 'Alamat yang kamu buka tidak ada.', '<a class="btn btn-primary" href="#/">Ke beranda</a>')))();
@@ -631,16 +749,40 @@ const aksi = {
   },
   isiDemo(el) { $('#loginEmail').value = el.dataset.email; $('#loginPassword').value = DEMO[el.dataset.email].password; $('#loginPassword').focus(); },
   hapusCart(el) { S.cart = S.cart.filter(c => c.id !== +el.dataset.id); save(); renderBar(); route(); },
+  kirim(el) {
+    const o = S.pesanan.find(x => x.kode === el.dataset.kode); if (!o || !S.user || S.user.role !== 'artisan' || o.status === 'selesai' || !artisanOrder(o).includes(aid())) return;
+    const a = aid(), st = $('#ks-' + o.kode).value, resi = $('#kr-' + o.kode).value.trim();
+    if (st === 'dikirim' && !resi) { toast('Isi nomor resi sebelum menandai dikirim.'); return; }
+    o.kirim = o.kirim || {}; artisanOrder(o).forEach(x => { o.kirim[x] = kirimSt(o, x); });
+    o.kirim[a] = { status: st, resi, tgl: new Date().toISOString() }; hitungStatus(o);
+    const t = getArtisan(a).nama;
+    notif('u:' + o.pemilik, st === 'dikirim' ? `${t} mengirim pesanan ${o.kode}${resi ? ' (resi ' + resi + ')' : ''}.` : `${t} sedang mengemas pesanan ${o.kode}.`, '#/pesanan');
+    catat(`Pesanan ${o.kode}: ${t} -> ${st}`); save(); toast('Status pengiriman diperbarui.'); route();
+  },
+  terima(el) {
+    const o = S.pesanan.find(x => x.kode === el.dataset.kode); if (!o || !S.user || o.pemilik !== S.user.nama || o.status !== 'dikirim') return;
+    o.kirim = o.kirim || {}; artisanOrder(o).forEach(x => { o.kirim[x] = { ...kirimSt(o, x), status: 'selesai' }; }); o.status = 'selesai';
+    artisanOrder(o).forEach(x => notif('a:' + x, `Pesanan ${o.kode} sudah diterima pembeli.`, '#/artisan-panel/pesanan'));
+    notif('admin', `Pesanan ${o.kode} selesai (diterima pembeli).`, '#/admin/pesanan');
+    catat('Pesanan diterima ' + o.kode); save(); toast('Terima kasih! Kamu sekarang bisa menulis ulasan.'); route();
+  },
+  notifHapus() { S.notif = S.notif.filter(n => n.untuk !== kunciSaya()); save(); route(); },
+  ulasanToggle(el) {
+    const u = S.ulasan.find(x => x.id === +el.dataset.id); if (!u) return;
+    u.sembunyi = !u.sembunyi; catat(`Ulasan #${u.id} ${u.sembunyi ? 'disembunyikan' : 'ditampilkan'}`); save(); toast(u.sembunyi ? 'Ulasan disembunyikan.' : 'Ulasan ditampilkan.'); route();
+  },
   logout() { catat('Logout'); S.user = null; save(); if (location.hash === '#/' || !location.hash) route(); else location.hash = '#/'; },
   reset() { if (confirm('Kembalikan semua data ke kondisi awal?')) { S = seed(); save(); toast('Data demo dikembalikan.'); if (location.hash === '#/') route(); else location.hash = '#/'; } },
   artisanStatus(el) {
     const a = getArtisan(+el.dataset.id); a.status = el.dataset.status;
+    notif('a:' + a.id, a.status === 'aktif' ? 'Toko kamu sudah diaktifkan. Sekarang kamu bisa mengajukan produk.' : 'Toko kamu dinonaktifkan oleh admin.', '#/artisan-panel');
     catat(`Artisan "${a.nama}" -> ${a.status}`); save(); toast('Status artisan diperbarui.'); route();
   },
   verif(el) {
     const p = getProduk(+el.dataset.id), st = el.dataset.status, cat = ($('#cat-' + p.id).value || '').trim();
     if (st !== 'disetujui' && !cat) { toast('Isi catatan untuk revisi/penolakan.'); return; }
     p.status = st; p.catatan = st === 'disetujui' ? '' : cat;
+    notif('a:' + p.artisanId, st === 'disetujui' ? `Produk "${p.nama}" disetujui dan sudah tampil di toko.` : `Produk "${p.nama}" ${st === 'revisi' ? 'perlu revisi' : 'ditolak'}: ${cat}`, '#/artisan-panel');
     catat(`Produk "${p.nama}" -> ${st}`); save(); toast('Status produk diperbarui.'); route();
   },
   kategoriUbah(el) {
@@ -656,7 +798,11 @@ const aksi = {
   },
   pesananStatus(el) {
     const o = S.pesanan.find(x => x.kode === el.dataset.kode), st = $('#st-' + o.kode).value;
-    o.status = st; catat(`Pesanan ${o.kode} -> ${st}`); save(); toast('Status pesanan diperbarui.'); route();
+    o.status = st; o.kirim = o.kirim || {};
+    if (['dikemas', 'dikirim', 'selesai'].includes(st)) artisanOrder(o).forEach(x => { o.kirim[x] = { ...kirimSt(o, x), status: st }; });
+    notif('u:' + o.pemilik, `Status pesanan ${o.kode} kini: ${st}.`, '#/pesanan');
+    artisanOrder(o).forEach(x => notif('a:' + x, `Admin mengubah status pesanan ${o.kode} menjadi ${st}.`, '#/artisan-panel/pesanan'));
+    catat(`Pesanan ${o.kode} -> ${st}`); save(); toast('Status pesanan diperbarui.'); route();
   }
 };
 
@@ -717,6 +863,7 @@ const forms = {
     }
     S.akun.push(akun);
     S.user = { role: akun.role, nama, email, artisanId: akun.artisanId };
+    if (artisan) notif('admin', `${d.toko.trim()} mendaftar sebagai artisan.`, '#/admin/artisan');
     catat(artisan ? 'Pendaftaran artisan: ' + d.toko.trim() : 'Pendaftaran pembeli'); save();
     toast(artisan ? 'Pendaftaran terkirim. Menunggu aktivasi admin.' : 'Akun berhasil dibuat.');
     const tujuan = artisan ? '#/artisan-panel' : (nextHash || '#/'); nextHash = '';
@@ -739,9 +886,12 @@ const forms = {
   bayar(f) {
     const o = S.pesanan.find(x => x.kode === f.dataset.kode); if (!o || o.status !== 'menunggu_pembayaran') return;
     const gagal = o.items.find(i => (getProduk(i.id) || { stok: 0 }).stok < i.qty);
-    if (gagal) { o.status = 'dibatalkan'; save(); toast('Pembayaran gagal: stok ' + gagal.nama + ' tidak mencukupi.'); route(); return; }
-    o.items.forEach(i => { const p = getProduk(i.id); p.stok -= i.qty; p.terjual += i.qty; });
+    if (gagal) { o.status = 'dibatalkan'; notif('u:' + o.pemilik, `Pembayaran ${o.kode} gagal: stok ${gagal.nama} tidak mencukupi.`, '#/pesanan'); save(); toast('Pembayaran gagal: stok ' + gagal.nama + ' tidak mencukupi.'); route(); return; }
+    o.items.forEach(i => { const p = getProduk(i.id); p.stok -= i.qty; p.terjual += i.qty; if (p.stok <= 3) notif('a:' + p.artisanId, `Stok "${p.nama}" tinggal ${p.stok}.`, '#/artisan-panel/form/' + p.id); });
     o.status = 'dibayar'; o.metode = new FormData(f).get('metode');
+    artisanOrder(o).forEach(x => notif('a:' + x, `Pesanan baru ${o.kode} siap dikemas.`, '#/artisan-panel/pesanan'));
+    notif('admin', `Pembayaran ${o.kode} berhasil: ${rp(o.total)}.`, '#/admin/pesanan');
+    notif('u:' + o.pemilik, `Pembayaran ${o.kode} berhasil. Artisan akan segera mengemas pesananmu.`, '#/pesanan');
     catat('Pembayaran sukses ' + o.kode); save(); toast('Pembayaran berhasil (simulasi).');
     location.hash = '#/pesanan';
   },
@@ -762,8 +912,26 @@ const forms = {
     const id = parseInt(f.dataset.id, 10);
     if (id) Object.assign(S.produk.find(p => p.id === id && p.artisanId === aid()), isi);
     else S.produk.push({ id: nextId(S.produk), artisanId: aid(), terjual: 0, ...isi });
+    notif('admin', `Produk "${isi.nama}" menunggu verifikasi.`, '#/admin/verifikasi/menunggu');
     catat(`Artisan ${id ? 'mengubah' : 'mengajukan'} produk: ${isi.nama}`); save();
     toast('Produk disimpan dan menunggu verifikasi admin.'); location.hash = '#/artisan-panel';
+  },
+  ulasan(f) {
+    const d = Object.fromEntries(new FormData(f)), o = S.pesanan.find(x => x.kode === f.dataset.kode), pid = +f.dataset.pid, teks = (d.teks || '').trim();
+    if (!S.user || !o || o.pemilik !== S.user.nama || o.status !== 'selesai' || !o.items.some(i => i.id === pid)) { toast('Ulasan hanya bisa ditulis untuk pesanan yang sudah selesai.'); return; }
+    if (S.ulasan.some(u => u.kode === o.kode && u.produkId === pid)) { toast('Kamu sudah mengulas produk ini.'); return; }
+    if (teks.length < 3) { toast('Tulis ulasan minimal 3 karakter.'); return; }
+    const p = getProduk(pid), b = Math.min(5, Math.max(1, +d.bintang || 5));
+    S.ulasan.push({ id: nextId(S.ulasan), produkId: pid, kode: o.kode, pemilik: S.user.nama, nama: S.user.nama, bintang: b, teks, tgl: new Date().toISOString(), sembunyi: false, balasan: '' });
+    notif('a:' + p.artisanId, `Ulasan baru ${b}★ untuk "${p.nama}".`, '#/artisan-panel/ulasan');
+    catat(`Ulasan untuk ${p.nama}`); save(); toast('Ulasan terkirim. Terima kasih!'); route();
+  },
+  balas(f) {
+    const u = S.ulasan.find(x => x.id === +f.dataset.id), p = u && getProduk(u.produkId), teks = (new FormData(f).get('balasan') || '').trim();
+    if (!u || !p || !S.user || p.artisanId !== aid()) return;
+    if (!teks) { toast('Tulis balasan dulu.'); return; }
+    u.balasan = teks; notif('u:' + u.pemilik, `${getArtisan(p.artisanId).nama} membalas ulasanmu untuk "${p.nama}".`, '#/produk/' + p.id);
+    catat('Balasan ulasan: ' + p.nama); save(); toast('Balasan terkirim.'); route();
   },
   kategoriBaru(f) {
     const n = new FormData(f).get('nama').trim(); if (!n) return;
@@ -782,4 +950,11 @@ document.addEventListener('submit', e => {
 
 /* ---------- Mulai ---------- */
 window.addEventListener('hashchange', route);
+window.addEventListener('storage', e => {                              // perubahan dari tab lain (misal artisan di tab lain) langsung terlihat
+  if (e.key !== KEY) return;
+  const lama = S.user ? jmlNotif() : 0; S = load(); renderBar();
+  if (S.user && jmlNotif() > lama) toast('Ada notifikasi baru.');
+  const aktif = document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+  if (!aktif && ['notifikasi', 'pesanan', 'artisan-panel', 'admin', 'produk'].includes(segmen())) route();
+});
 route();
